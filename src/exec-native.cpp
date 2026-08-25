@@ -7,19 +7,19 @@
 #include <cstdlib>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace
 {
-// The pointers are observers owned by open.mp's Pawn component. They exist
-// only between the matching onAmxLoad/onAmxUnload callbacks.
-std::unordered_map<AMX*, IPawnScript*> openMpScripts;
+// This pointer is owned by open.mp's component list and is valid only while
+// the Pawn component is available. Resolve the script from the component for
+// every native call instead of assuming the AMX pointer was registered by the
+// matching event callback.
+IPawnComponent* openMpPawn = nullptr;
 
 IPawnScript* openMpScriptFor(AMX* amx) noexcept
 {
-	const auto iterator = openMpScripts.find(amx);
-	return iterator == openMpScripts.end() ? nullptr : iterator->second;
+	return openMpPawn != nullptr && amx != nullptr ? openMpPawn->getScript(amx) : nullptr;
 }
 
 std::optional<std::string> readCommand(AMX* amx, cell address)
@@ -86,14 +86,9 @@ cell executeCommand(const std::string& command) noexcept
 
 namespace ExecNative
 {
-void registerOpenMpScript(IPawnScript& script)
+void setOpenMpPawnComponent(IPawnComponent* pawn) noexcept
 {
-	openMpScripts[script.GetAMX()] = &script;
-}
-
-void unregisterOpenMpScript(IPawnScript& script) noexcept
-{
-	openMpScripts.erase(script.GetAMX());
+	openMpPawn = pawn;
 }
 }
 

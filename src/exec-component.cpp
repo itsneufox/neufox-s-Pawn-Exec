@@ -25,6 +25,7 @@ void ExecComponent::onInit(IComponentList* components)
 	}
 
 	pawn_ = components->queryComponent<IPawnComponent>();
+	ExecNative::setOpenMpPawnComponent(pawn_);
 	if (pawn_ != nullptr)
 	{
 		pawn_->getEventDispatcher().addEventHandler(this);
@@ -35,12 +36,14 @@ void ExecComponent::onFree(IComponent* component)
 {
 	if (component == pawn_)
 	{
+		ExecNative::setOpenMpPawnComponent(nullptr);
 		pawn_ = nullptr;
 	}
 }
 
 void ExecComponent::free()
 {
+	ExecNative::setOpenMpPawnComponent(nullptr);
 	instance_ = nullptr;
 	delete this;
 }
@@ -51,16 +54,11 @@ void ExecComponent::reset()
 
 void ExecComponent::onAmxLoad(IPawnScript& script)
 {
-	ExecNative::registerOpenMpScript(script);
-	if (script.Register(exec_natives, 1) != AMX_ERR_NONE)
-	{
-		ExecNative::unregisterOpenMpScript(script);
-	}
+	script.Register(exec_natives, 1);
 }
 
-void ExecComponent::onAmxUnload(IPawnScript& script)
+void ExecComponent::onAmxUnload(IPawnScript&)
 {
-	ExecNative::unregisterOpenMpScript(script);
 }
 
 ExecComponent* ExecComponent::getInstance()
@@ -74,6 +72,7 @@ ExecComponent* ExecComponent::getInstance()
 
 ExecComponent::~ExecComponent()
 {
+	ExecNative::setOpenMpPawnComponent(nullptr);
 	if (pawn_ != nullptr)
 	{
 		pawn_->getEventDispatcher().removeEventHandler(this);

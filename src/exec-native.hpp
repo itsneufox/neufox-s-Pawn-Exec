@@ -2,12 +2,11 @@
 
 #include "samp-plugin.hpp"
 
-struct IPawnScript;
+struct IPawnComponent;
 
 namespace ExecNative
 {
-void registerOpenMpScript(IPawnScript& script);
-void unregisterOpenMpScript(IPawnScript& script) noexcept;
+void setOpenMpPawnComponent(IPawnComponent* pawn) noexcept;
 }
 
 extern "C" const AMX_NATIVE_INFO exec_natives[];
