@@ -1,0 +1,245 @@
+name: Build SA-MP Exec Plugin
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to embed in a manual build"
+        required: false
+        type: string
+        default: "1.0.0"
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to embed in the build artifacts"
+        required: false
+        type: string
+        default: "1.0.0"
+
+permissions:
+  contents: read
+
+env:
+  BUILD_TYPE: Release
+  RELEASE_VERSION: ${{ inputs.version || '1.0.0' }}
+
+jobs:
+  build-linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+            sudo dpkg --add-architecture i386
+          fi
+
+          sudo apt-get update
+          packages=(
+            binutils
+            build-essential
+            cmake
+            file
+            ninja-build
+          )
+
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+            packages+=(
+              gcc-multilib
+              g++-multilib
+            )
+          fi
+
+          sudo apt-get install -y "${packages[@]}"
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          arch_args=("-DEXEC_BUILD_32BIT=OFF")
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+            arch_args=("-DEXEC_BUILD_32BIT=ON")
+          fi
+
+          cmake -S . -B build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+            -DEXEC_VERSION="$RELEASE_VERSION" \
+            "${arch_args[@]}"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Verify ABI and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          plugin="build/plugins/exec.so"
+          test -f "$plugin"
+          file "$plugin"
+          nm -D "$plugin" | grep -q 'ComponentEntryPoint'
+          nm -D "$plugin" | grep -q 'Supports'
+          strings "$plugin" | grep -F -q "$RELEASE_VERSION"
+
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+            file "$plugin" | grep -q 'ELF 32-bit'
+          else
+            file "$plugin" | grep -q 'ELF 64-bit'
+          fi
+
+          if readelf -d "$plugin" | grep -Eqi 'libssl|libcrypto'; then
+            echo "The plugin unexpectedly has an OpenSSL runtime dependency" >&2
+            exit 1
+          fi
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          plugin="build/plugins/exec.so"
+          package_dir="package"
+          artifact="artifacts/samp-exec-plugin-linux-${{ matrix.arch }}-${RELEASE_VERSION}.tar.gz"
+
+          test -f "$plugin"
+          mkdir -p "$package_dir/components" "$package_dir/include" artifacts
+          cp "$plugin" "$package_dir/components/"
+          cp include/exec.inc "$package_dir/include/"
+
+          tar -czf "$artifact" -C "$package_dir" .
+          sha256sum "$artifact" > "$artifact.sha256"
+          tar -tzf "$artifact"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: samp-exec-plugin-linux-${{ matrix.arch }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            cmake_arch: x64
+          - arch: x86
+            cmake_arch: Win32
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -G "Visual Studio 17 2022" `
+            -A "${{ matrix.cmake_arch }}" `
+            -DEXEC_VERSION="$env:RELEASE_VERSION"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config "$env:BUILD_TYPE" --parallel
+
+      - name: Verify ABI
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path build -Recurse -Filter exec.dll |
+            Where-Object { $_.FullName -match '[\\/]plugins[\\/]' } |
+            Select-Object -First 1
+
+          if (-not $dll) {
+            throw "exec.dll was not produced"
+          }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) {
+            throw "vswhere.exe was not found on the Windows runner"
+          }
+
+          $vsPath = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse `
+            -Filter dumpbin.exe |
+            Where-Object { $_.FullName -match '\\bin\\Hostx64\\x64\\dumpbin\.exe$' } |
+            Select-Object -First 1
+
+          if (-not $dumpbin) {
+            throw "dumpbin.exe was not found"
+          }
+
+          $exports = & $dumpbin.FullName /exports $dll.FullName | Out-String
+          if ($exports -notmatch 'ComponentEntryPoint') {
+            throw "ComponentEntryPoint is not exported by $($dll.FullName)"
+          }
+          if ($exports -notmatch 'Supports') {
+            throw "Supports is not exported by $($dll.FullName)"
+          }
+
+      - name: Package artifact
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path build -Recurse -Filter exec.dll |
+            Where-Object { $_.FullName -match '[\\/]plugins[\\/]' } |
+            Select-Object -First 1
+          $pdb = Get-ChildItem -Path build -Recurse -Filter exec.pdb |
+            Where-Object { $_.FullName -match '[\\/]plugins[\\/]' } |
+            Select-Object -First 1
+
+          if (-not $dll) {
+            throw "exec.dll was not produced"
+          }
+
+          $packageDir = "package"
+          $artifact = "artifacts\samp-exec-plugin-windows-${{ matrix.arch }}-$($env:RELEASE_VERSION).zip"
+          New-Item -ItemType Directory -Force `
+            "$packageDir\components", "$packageDir\include", "artifacts" |
+            Out-Null
+
+          Copy-Item $dll.FullName "$packageDir\components\"
+          if ($pdb) {
+            Copy-Item $pdb.FullName "$packageDir\components\"
+          }
+          Copy-Item include\exec.inc "$packageDir\include\"
+
+          Compress-Archive -Path "$packageDir\*" -DestinationPath $artifact
+          (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLower() |
+            Out-File "$($artifact).sha256" -Encoding ascii
+
+          Get-ChildItem $artifact, "$($artifact).sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: samp-exec-plugin-windows-${{ matrix.arch }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14

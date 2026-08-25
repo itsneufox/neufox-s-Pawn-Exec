@@ -1,0 +1,8 @@
+#pragma once
+
+// Generated from the CMake project version so the component metadata and the
+// classic SA-MP loader report the same release.
+#define EXEC_VERSION "@PROJECT_VERSION@"
+#define EXEC_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define EXEC_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define EXEC_VERSION_PATCH @PROJECT_VERSION_PATCH@
