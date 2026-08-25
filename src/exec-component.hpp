@@ -10,7 +10,7 @@ private:
 	inline static ExecComponent* instance_ = nullptr;
 
 public:
-	PROVIDE_UID(0x4E45584645584543);
+	PROVIDE_UID(0x1C299EE4E033FC2B);
 
 	StringView componentName() const override;
 	SemanticVersion componentVersion() const override;
